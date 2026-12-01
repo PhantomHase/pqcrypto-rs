@@ -141,7 +141,6 @@ impl Poly {
         let mut bits: u32 = 0;
         let mut byte_idx = 0;
         let mask = (1u32 << d) - 1;
-        let half_q = (Q as u32 + 1) / 2;
 
         for i in 0..N {
             while bits < d {

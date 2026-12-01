@@ -11,25 +11,20 @@
 
 use pqcrypto_core::ntt::{ntt_forward, ntt_pointwise};
 use pqcrypto_core::poly::Poly;
-use pqcrypto_core::sampling::{sample_cbd, sample_cbd_vec, sample_uniform};
-use pqcrypto_core::sym::{g, prf, sha3_256, shake128_xof};
+use pqcrypto_core::sampling::sample_cbd;
+use pqcrypto_core::sym::{g, prf, sha3_256};
 use pqcrypto_core::{N, Q};
 
-use crate::keygen::{encode_pk, PublicKey};
+use crate::keygen::{encode_pk, generate_matrix_a, PublicKey};
 use crate::KemError;
 use crate::{CT_LEN, DU, DV, ETA1, ETA2, K, SEED_LEN, SS_LEN};
 
 /// Encapsulate a random message to a public key.
-///
-/// Returns (ciphertext, shared_secret).
-///
-/// Uses OsRng for the random message m.
 pub fn encaps(pk: &PublicKey) -> Result<([u8; CT_LEN], [u8; SS_LEN]), KemError> {
     use rand::RngCore;
 
-    let mut rng = rand::thread_rng();
     let mut m = [0u8; SEED_LEN];
-    rng.fill_bytes(&mut m);
+    rand::rng().fill_bytes(&mut m);
 
     encaps_internal(pk, &m)
 }
@@ -80,8 +75,7 @@ pub(crate) fn cpapke_encrypt(
     let rho = &pk.rho;
     let t_hat = &pk.t_hat;
 
-    // Step 2: Generate matrix A_hat
-    let a_hat = generate_matrix_a_transpose(rho);
+    let a_hat = generate_matrix_a(rho, true);
 
     // Step 3: Sample r_vec from CBD_η₁(r) with nonces 0..k-1
     let mut r_vec: Vec<Poly> = Vec::with_capacity(K);
@@ -152,25 +146,6 @@ pub(crate) fn cpapke_encrypt(
     Ok(ct)
 }
 
-/// Generate the transposed matrix A_hat from seed ρ.
-///
-/// A_hat^T[i][j] = A_hat[j][i] = SampleNTT(ρ || i || j)
-fn generate_matrix_a_transpose(rho: &[u8; SEED_LEN]) -> Vec<Vec<Poly>> {
-    let mut a_hat_t = vec![vec![Poly::zero(); K]; K];
-
-    for i in 0..K {
-        for j in 0..K {
-            let mut seed_input = Vec::with_capacity(SEED_LEN + 2);
-            seed_input.extend_from_slice(rho);
-            seed_input.push(i as u8);
-            seed_input.push(j as u8);
-
-            a_hat_t[i][j] = pqcrypto_core::sampling::sample_ntt(&seed_input);
-        }
-    }
-
-    a_hat_t
-}
 
 /// Decode a 32-byte message into a polynomial.
 ///
@@ -258,17 +233,11 @@ mod tests {
 
     #[test]
     fn test_decode_encode_message() {
-        let m = [0xABu8; SEED_LEN]; // alternating bits
-        let poly = decode_message(&m);
-        let recovered = encode_message(&poly);
+        let m = [0xABu8; SEED_LEN];
+        assert_eq!(encode_message(&decode_message(&m)), m);
 
-        // Due to rounding, this may not be exact, but should be close
-        // Let's test with a clean message
-        let m_clean = [0xFFu8; SEED_LEN]; // all 1s
-        let poly_clean = decode_message(&m_clean);
-        for &c in &poly_clean.coeffs {
-            assert_eq!(c, 1665); // ceil(q/2)
-        }
+        let poly_clean = decode_message(&[0xFFu8; SEED_LEN]);
+        assert!(poly_clean.coeffs.iter().all(|&c| c == 1665));
     }
 
     #[test]
@@ -280,12 +249,11 @@ mod tests {
 
     #[test]
     fn test_cpapke_encrypt_decrypt() {
-        let (pk, sk) = keygen();
+        let (pk, _sk) = keygen();
         let m = [0x55u8; SEED_LEN]; // 01010101...
         let r = [0xAAu8; SEED_LEN]; // randomness
 
         let ct = cpapke_encrypt(&pk, &m, &r).unwrap();
-        // We'll test full decapsulation in the decaps module
         assert_eq!(ct.len(), CT_LEN);
     }
 }

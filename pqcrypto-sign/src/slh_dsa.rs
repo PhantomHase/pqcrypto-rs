@@ -24,8 +24,6 @@
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
-use crate::SignError;
-
 // ============================================================================
 // SLH-DSA-SHA2-128s Parameters
 // ============================================================================
@@ -58,9 +56,6 @@ const W: usize = 16;
 const LEN1: usize = 16 * 8 / 4; // ceil(n * 8 / lg(w)) = 32 for n=16, w=16
 const LEN2: usize = 3; // floor(log(len1 * (w-1)) / log(w)) + 1
 const LEN: usize = LEN1 + LEN2; // 35
-
-/// Seed length
-const SEED_LEN: usize = N;
 
 /// Address size
 const ADDR_SIZE: usize = 32;
@@ -186,8 +181,6 @@ fn chain_func(
 // ============================================================================
 
 /// Address types
-const ADDR_TYPE_WOTS: u32 = 0;
-const ADDR_TYPE_WOTS_PK: u32 = 1;
 const ADDR_TYPE_TREE: u32 = 2;
 const ADDR_TYPE_FORS: u32 = 3;
 const ADDR_TYPE_FORS_PK: u32 = 4;
@@ -431,32 +424,26 @@ fn xmss_sign(
 /// XMSS verify
 fn xmss_verify(
     msg: &[u8; N],
-    sig: &([[u8; N]; LEN], &Vec<[u8; N]>),
+    wots_sig: &[[u8; N]; LEN],
+    auth_path: &[[u8; N]],
     pk_seed: &[u8; N],
     addr: &[u8; ADDR_SIZE],
     idx: u32,
 ) -> [u8; N] {
-    let (wots_sig, auth_path) = sig;
-
-    // Verify WOTS+ signature to get leaf
     let mut wots_addr = *addr;
     set_keypair(&mut wots_addr, idx);
-    let leaf = wots_verify(msg, wots_sig, pk_seed, &wots_addr);
-
-    // Reconstruct root using auth path
-    let mut node = leaf;
+    let mut node = wots_verify(msg, wots_sig, pk_seed, &wots_addr);
     let mut node_idx = idx;
 
     for (h, sibling) in auth_path.iter().enumerate() {
         let mut node_addr = *addr;
         set_tree_height(&mut node_addr, (h + 1) as u32);
         set_tree_index(&mut node_addr, node_idx / 2);
-
-        if node_idx % 2 == 0 {
-            node = h_node(pk_seed, &node_addr, &node, sibling);
+        node = if node_idx % 2 == 0 {
+            h_node(pk_seed, &node_addr, &node, sibling)
         } else {
-            node = h_node(pk_seed, &node_addr, sibling, &node);
-        }
+            h_node(pk_seed, &node_addr, sibling, &node)
+        };
         node_idx /= 2;
     }
 
@@ -639,29 +626,8 @@ fn ht_sign(
         set_tree(&mut layer_addr, cur_tree);
 
         let (auth_path, wots_sig) = xmss_sign(&root, sk_seed, cur_leaf, pk_seed, &layer_addr);
-
-        // Verify to get root for next layer
-        let mut wots_addr = layer_addr;
-        set_keypair(&mut wots_addr, cur_leaf);
-        let leaf = wots_verify(&root, &wots_sig, pk_seed, &wots_addr);
-
-        // Reconstruct root from auth path
-        let mut node = leaf;
-        let mut node_idx = cur_leaf;
-        for (h, sibling) in auth_path.iter().enumerate() {
-            let mut node_addr = layer_addr;
-            set_tree_height(&mut node_addr, (h + 1) as u32);
-            set_tree_index(&mut node_addr, node_idx / 2);
-            if node_idx % 2 == 0 {
-                node = h_node(pk_seed, &node_addr, &node, sibling);
-            } else {
-                node = h_node(pk_seed, &node_addr, sibling, &node);
-            }
-            node_idx /= 2;
-        }
-
+        root = xmss_verify(&root, &wots_sig, &auth_path, pk_seed, &layer_addr, cur_leaf);
         sig.push((auth_path, wots_sig));
-        root = node;
 
         cur_leaf = (cur_tree & ((1u64 << H_PRIME) - 1)) as u32;
         cur_tree >>= H_PRIME;
@@ -687,29 +653,7 @@ fn ht_verify(
         set_layer(&mut layer_addr, layer as u32);
         set_tree(&mut layer_addr, cur_tree);
 
-        // Verify WOTS+ signature
-        let mut wots_addr = layer_addr;
-        set_keypair(&mut wots_addr, cur_leaf);
-        let leaf = wots_verify(&root, wots_sig, pk_seed, &wots_addr);
-
-        // Reconstruct root
-        let mut node = leaf;
-        let mut node_idx = cur_leaf;
-
-        for (h, sibling) in auth_path.iter().enumerate() {
-            let mut node_addr = layer_addr;
-            set_tree_height(&mut node_addr, (h + 1) as u32);
-            set_tree_index(&mut node_addr, node_idx / 2);
-
-            if node_idx % 2 == 0 {
-                node = h_node(pk_seed, &node_addr, &node, sibling);
-            } else {
-                node = h_node(pk_seed, &node_addr, sibling, &node);
-            }
-            node_idx /= 2;
-        }
-
-        root = node;
+        root = xmss_verify(&root, wots_sig, auth_path, pk_seed, &layer_addr, cur_leaf);
 
         cur_leaf = (cur_tree & ((1u64 << H_PRIME) - 1)) as u32;
         cur_tree >>= H_PRIME;
@@ -765,7 +709,7 @@ pub struct SlhDsaSignature {
 pub fn keygen() -> (SlhDsaPublicKey, SlhDsaSecretKey) {
     use rand::RngCore;
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let mut sk_seed = [0u8; N];
     let mut prf_key = [0u8; N];
     let mut pk_seed = [0u8; N];
@@ -823,7 +767,7 @@ fn compute_pk_root(sk_seed: &[u8; N], pk_seed: &[u8; N]) -> [u8; N] {
 pub fn sign(sk: &SlhDsaSecretKey, message: &[u8]) -> SlhDsaSignature {
     use rand::RngCore;
 
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
 
     // Step 1: Generate randomizer
     let mut opt_rand = [0u8; N];
@@ -957,7 +901,7 @@ mod tests {
 
     #[test]
     fn test_sign_verify_wrong_key() {
-        let (pk1, sk1) = keygen();
+        let (_pk1, sk1) = keygen();
         let (pk2, _sk2) = keygen();
         let message = b"Test message";
 
@@ -968,9 +912,8 @@ mod tests {
 
     #[test]
     fn test_wots_chain() {
-        let seed = [0x42u8; N];
         let pk_seed = [0x24u8; N];
-        let addr = make_addr(ADDR_TYPE_WOTS);
+        let addr = make_addr(ADDR_TYPE_TREE);
 
         // Chain of 0 steps should return input
         let data = [0x55u8; N];
@@ -995,7 +938,7 @@ mod tests {
     fn test_wots_sign_verify() {
         let seed = [0x42u8; N];
         let pk_seed = [0x24u8; N];
-        let addr = make_addr(ADDR_TYPE_WOTS);
+        let addr = make_addr(0);
 
         let msg = [0x55u8; N];
         let sig = wots_sign(&msg, &seed, &pk_seed, &addr);
@@ -1106,8 +1049,7 @@ mod tests {
         let leaf_idx = 3u32;
 
         let (auth_path, wots_sig) = xmss_sign(&msg, &sk_seed, leaf_idx, &pk_seed, &addr);
-        let sig = (wots_sig, &auth_path);
-        let root = xmss_verify(&msg, &sig, &pk_seed, &addr, leaf_idx);
+        let root = xmss_verify(&msg, &wots_sig, &auth_path, &pk_seed, &addr, leaf_idx);
 
         // Reconstruct root using xmss_node for validation
         let expected_root = xmss_node(&sk_seed, 0, H_PRIME as u32, &pk_seed, &addr);
@@ -1192,7 +1134,7 @@ mod tests {
         let leaf_idx = 7u32;
 
         let (auth_path, wots_sig) = xmss_sign(&msg, &sk_seed, leaf_idx, &pk_seed, &addr);
-        let root = xmss_verify(&msg, &(wots_sig, &auth_path), &pk_seed, &addr, leaf_idx);
+        let root = xmss_verify(&msg, &wots_sig, &auth_path, &pk_seed, &addr, leaf_idx);
         
         let expected_root = xmss_node(&sk_seed, 0, H_PRIME as u32, &pk_seed, &addr);
         assert_eq!(root, expected_root, "XMSS verification recovered root must match expected Merkle root");

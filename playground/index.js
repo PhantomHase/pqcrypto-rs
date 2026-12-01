@@ -19,55 +19,25 @@ function hexToBytes(hex) {
     if (hex.length % 2 !== 0) throw new Error("Hex string must have an even length");
     const bytes = new Uint8Array(hex.length / 2);
     for (let i = 0; i < bytes.length; i++) {
-        const byte = parseInt(hex.substr(i * 2, 2), 16);
-        if (isNaN(byte)) throw new Error("Invalid hex character");
+        const byte = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        if (Number.isNaN(byte)) throw new Error("Invalid hex character");
         bytes[i] = byte;
     }
     return bytes;
 }
 
-function bytesToHex(bytes) {
-    return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-function b64ToBytes(b64) {
-    b64 = b64.trim().replace(/\s+/g, '');
-    const binary = atob(b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < bytes.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-}
-
-function bytesToB64(bytes) {
-    let binary = '';
-    for (let i = 0; i < bytes.length; i++) {
-        binary += String.fromCharCode(bytes[i]);
-    }
-    return btoa(binary);
-}
+const bytesToHex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+const b64ToBytes = (b64) => Uint8Array.from(atob(b64.trim().replace(/\s+/g, '')), (c) => c.charCodeAt(0));
+const bytesToB64 = (bytes) => btoa(String.fromCharCode(...bytes));
 
 function convertValue(val, targetEncoding) {
     if (!val || !val.trim()) return '';
     const trimmed = val.trim().replace(/\s+/g, '');
+    const isHex = /^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length % 2 === 0;
     try {
-        if (targetEncoding === 'base64') {
-            if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length % 2 === 0) {
-                return bytesToB64(hexToBytes(trimmed));
-            }
-            return val;
-        } else {
-            try {
-                if (/^[0-9a-fA-F]+$/.test(trimmed) && trimmed.length % 2 === 0) {
-                    return val;
-                }
-                return bytesToHex(b64ToBytes(trimmed));
-            } catch (e) {
-                return val;
-            }
-        }
-    } catch (e) {
+        if (targetEncoding === 'base64') return isHex ? bytesToB64(hexToBytes(trimmed)) : val;
+        return isHex ? val : bytesToHex(b64ToBytes(trimmed));
+    } catch {
         return val;
     }
 }
@@ -209,9 +179,47 @@ copyButtons.forEach(btn => {
 // WASM Cryptographic Bindings
 // ============================================================================
 
+const valOf = (id) => document.getElementById(id).value;
+const setVal = (id, v) => { document.getElementById(id).value = v; };
+
+function autofill(inputId, sourceId) {
+    let val = valOf(inputId);
+    if (!val.trim() && sourceId) {
+        const fallback = valOf(sourceId);
+        if (fallback.trim()) {
+            val = fallback;
+            setVal(inputId, val);
+        }
+    }
+    return val;
+}
+
+function setVerifyStatus(statusEl, isValid) {
+    statusEl.className = `verify-status ${isValid ? 'success' : 'failure'}`;
+    statusEl.querySelector('.status-icon').innerHTML = isValid
+        ? '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>'
+        : '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    statusEl.querySelector('.status-text').textContent = isValid ? 'Signature is VALID' : 'Signature is INVALID';
+}
+
+function withBusyButton(btn, busyText, fn) {
+    btn.disabled = true;
+    const originalText = btn.textContent;
+    btn.textContent = busyText;
+    setTimeout(() => {
+        try {
+            fn();
+        } finally {
+            btn.disabled = false;
+            btn.textContent = originalText;
+        }
+    }, 50);
+}
+
+const formatKey = (v) => (currentEncoding === 'base64' ? convertValue(v, 'base64') : v);
+
 async function runPlayground() {
     try {
-        // Initialize the WASM module
         await init();
         console.log("PQCrypto WASM module initialized successfully.");
     } catch (e) {
@@ -220,217 +228,94 @@ async function runPlayground() {
         return;
     }
 
-    // --- ML-KEM-768 Bindings ---
-    const kemKeygenBtn = document.getElementById('kem-keygen-btn');
-    const kemEncapBtn = document.getElementById('kem-encap-btn');
-    const kemDecapBtn = document.getElementById('kem-decap-btn');
-
-    kemKeygenBtn.addEventListener('click', () => {
+    // --- ML-KEM-768 ---
+    document.getElementById('kem-keygen-btn').addEventListener('click', () => {
         hideAlert();
         try {
             const keypair = ml_kem_768_keygen();
-            let pk = keypair.public_key;
-            let sk = keypair.secret_key;
-
-            if (currentEncoding === 'base64') {
-                pk = convertValue(pk, 'base64');
-                sk = convertValue(sk, 'base64');
-            }
-
-            document.getElementById('kem-pk-out').value = pk;
-            document.getElementById('kem-sk-out').value = sk;
-            
-            // Clear outputs of other operations
-            document.getElementById('kem-ct-out').value = '';
-            document.getElementById('kem-ss-encap').value = '';
-            document.getElementById('kem-ss-decap').value = '';
+            setVal('kem-pk-out', formatKey(keypair.public_key));
+            setVal('kem-sk-out', formatKey(keypair.secret_key));
+            ['kem-ct-out', 'kem-ss-encap', 'kem-ss-decap'].forEach((id) => setVal(id, ''));
         } catch (err) {
             showAlert(`Key Generation Error: ${err.message || err}`, 'error');
         }
     });
 
-    kemEncapBtn.addEventListener('click', () => {
+    document.getElementById('kem-encap-btn').addEventListener('click', () => {
         hideAlert();
         try {
-            // Autofill helper
-            let pkVal = document.getElementById('kem-pk-encap').value;
-            if (!pkVal.trim()) {
-                const generatedPk = document.getElementById('kem-pk-out').value;
-                if (generatedPk.trim()) {
-                    pkVal = generatedPk;
-                    document.getElementById('kem-pk-encap').value = pkVal;
-                }
-            }
-
-            const pk = validateAndTrim(pkVal, "Recipient Public Key (pk)", 1184);
+            const pk = validateAndTrim(autofill('kem-pk-encap', 'kem-pk-out'), "Recipient Public Key (pk)", 1184);
             const result = ml_kem_768_encapsulate(pk);
-
-            document.getElementById('kem-ct-out').value = result.ciphertext;
-            document.getElementById('kem-ss-encap').value = result.shared_secret;
+            setVal('kem-ct-out', result.ciphertext);
+            setVal('kem-ss-encap', result.shared_secret);
         } catch (err) {
             showAlert(`Encapsulation Error: ${err.message || err}`, 'error');
         }
     });
 
-    kemDecapBtn.addEventListener('click', () => {
+    document.getElementById('kem-decap-btn').addEventListener('click', () => {
         hideAlert();
         try {
-            // Autofill helpers
-            let skVal = document.getElementById('kem-sk-decap').value;
-            if (!skVal.trim()) {
-                const generatedSk = document.getElementById('kem-sk-out').value;
-                if (generatedSk.trim()) {
-                    skVal = generatedSk;
-                    document.getElementById('kem-sk-decap').value = skVal;
-                }
-            }
-
-            let ctVal = document.getElementById('kem-ct-decap').value;
-            if (!ctVal.trim()) {
-                const generatedCt = document.getElementById('kem-ct-out').value;
-                if (generatedCt.trim()) {
-                    ctVal = generatedCt;
-                    document.getElementById('kem-ct-decap').value = ctVal;
-                }
-            }
-
-            const sk = validateAndTrim(skVal, "Secret Key (sk)", 2400);
-            const ct = validateAndTrim(ctVal, "Ciphertext (ct)", 1088);
-
-            const sharedSecret = ml_kem_768_decapsulate(sk, ct);
-            document.getElementById('kem-ss-decap').value = sharedSecret;
+            const sk = validateAndTrim(autofill('kem-sk-decap', 'kem-sk-out'), "Secret Key (sk)", 2400);
+            const ct = validateAndTrim(autofill('kem-ct-decap', 'kem-ct-out'), "Ciphertext (ct)", 1088);
+            setVal('kem-ss-decap', ml_kem_768_decapsulate(sk, ct));
         } catch (err) {
             showAlert(`Decapsulation Error: ${err.message || err}`, 'error');
         }
     });
 
-    // --- ML-DSA-65 Bindings ---
-    const dsaKeygenBtn = document.getElementById('dsa-keygen-btn');
-    const dsaSignBtn = document.getElementById('dsa-sign-btn');
-    const dsaVerifyBtn = document.getElementById('dsa-verify-btn');
+    // --- ML-DSA-65 ---
     const dsaVerifyStatus = document.getElementById('dsa-verify-status');
 
-    dsaKeygenBtn.addEventListener('click', () => {
+    document.getElementById('dsa-keygen-btn').addEventListener('click', () => {
         hideAlert();
         try {
             const keypair = ml_dsa_65_keygen();
-            let pk = keypair.public_key;
-            let sk = keypair.secret_key;
-
-            if (currentEncoding === 'base64') {
-                pk = convertValue(pk, 'base64');
-                sk = convertValue(sk, 'base64');
-            }
-
-            document.getElementById('dsa-pk-out').value = pk;
-            document.getElementById('dsa-sk-out').value = sk;
-            
-            // Clear outputs of other operations
-            document.getElementById('dsa-sig-out').value = '';
+            setVal('dsa-pk-out', formatKey(keypair.public_key));
+            setVal('dsa-sk-out', formatKey(keypair.secret_key));
+            setVal('dsa-sig-out', '');
             dsaVerifyStatus.className = 'verify-status hidden';
         } catch (err) {
             showAlert(`Key Generation Error: ${err.message || err}`, 'error');
         }
     });
 
-    dsaSignBtn.addEventListener('click', () => {
+    document.getElementById('dsa-sign-btn').addEventListener('click', () => {
         hideAlert();
         try {
-            let skVal = document.getElementById('dsa-sk-sign').value;
-            if (!skVal.trim()) {
-                const generatedSk = document.getElementById('dsa-sk-out').value;
-                if (generatedSk.trim()) {
-                    skVal = generatedSk;
-                    document.getElementById('dsa-sk-sign').value = skVal;
-                }
-            }
-
-            const sk = validateAndTrim(skVal, "Secret Key (sk)", 2912);
-            const msgText = document.getElementById('dsa-msg-sign').value;
-            const msgBytes = new TextEncoder().encode(msgText);
-
-            const sig = ml_dsa_65_sign(sk, msgBytes);
-            document.getElementById('dsa-sig-out').value = sig;
+            const sk = validateAndTrim(autofill('dsa-sk-sign', 'dsa-sk-out'), "Secret Key (sk)", 2912);
+            const msgBytes = new TextEncoder().encode(valOf('dsa-msg-sign'));
+            setVal('dsa-sig-out', ml_dsa_65_sign(sk, msgBytes));
         } catch (err) {
             showAlert(`Signing Error: ${err.message || err}`, 'error');
         }
     });
 
-    dsaVerifyBtn.addEventListener('click', () => {
+    document.getElementById('dsa-verify-btn').addEventListener('click', () => {
         hideAlert();
         dsaVerifyStatus.className = 'verify-status hidden';
         try {
-            let pkVal = document.getElementById('dsa-pk-verify').value;
-            if (!pkVal.trim()) {
-                const generatedPk = document.getElementById('dsa-pk-out').value;
-                if (generatedPk.trim()) {
-                    pkVal = generatedPk;
-                    document.getElementById('dsa-pk-verify').value = pkVal;
-                }
-            }
-
-            let msgText = document.getElementById('dsa-msg-verify').value;
-            if (!msgText.trim()) {
-                const signMsg = document.getElementById('dsa-msg-sign').value;
-                if (signMsg.trim()) {
-                    msgText = signMsg;
-                    document.getElementById('dsa-msg-verify').value = msgText;
-                }
-            }
-
-            let sigVal = document.getElementById('dsa-sig-verify').value;
-            if (!sigVal.trim()) {
-                const generatedSig = document.getElementById('dsa-sig-out').value;
-                if (generatedSig.trim()) {
-                    sigVal = generatedSig;
-                    document.getElementById('dsa-sig-verify').value = sigVal;
-                }
-            }
-
-            const pk = validateAndTrim(pkVal, "Public Key (pk)", 1952);
-            const sig = validateAndTrim(sigVal, "Signature", 6688);
-            const msgBytes = new TextEncoder().encode(msgText);
-
-            const isValid = ml_dsa_65_verify(pk, msgBytes, sig);
-            
-            dsaVerifyStatus.className = 'verify-status';
-            if (isValid) {
-                dsaVerifyStatus.classList.add('success');
-                dsaVerifyStatus.querySelector('.status-icon').innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>';
-                dsaVerifyStatus.querySelector('.status-text').textContent = 'Signature is VALID';
-            } else {
-                dsaVerifyStatus.classList.add('failure');
-                dsaVerifyStatus.querySelector('.status-icon').innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-                dsaVerifyStatus.querySelector('.status-text').textContent = 'Signature is INVALID';
-            }
+            const pk = validateAndTrim(autofill('dsa-pk-verify', 'dsa-pk-out'), "Public Key (pk)", 1952);
+            const msgText = autofill('dsa-msg-verify', 'dsa-msg-sign');
+            const sig = validateAndTrim(autofill('dsa-sig-verify', 'dsa-sig-out'), "Signature", 6704);
+            setVerifyStatus(dsaVerifyStatus, ml_dsa_65_verify(pk, new TextEncoder().encode(msgText), sig));
         } catch (err) {
             showAlert(`Verification Error: ${err.message || err}`, 'error');
         }
     });
 
-    // --- SLH-DSA-SHA2-128s Bindings ---
-    const slhKeygenBtn = document.getElementById('slh-keygen-btn');
+    // --- SLH-DSA-SHA2-128s ---
     const slhSignBtn = document.getElementById('slh-sign-btn');
     const slhVerifyBtn = document.getElementById('slh-verify-btn');
     const slhVerifyStatus = document.getElementById('slh-verify-status');
 
-    slhKeygenBtn.addEventListener('click', () => {
+    document.getElementById('slh-keygen-btn').addEventListener('click', () => {
         hideAlert();
         try {
             const keypair = slh_dsa_128s_keygen();
-            let pk = keypair.public_key;
-            let sk = keypair.secret_key;
-
-            if (currentEncoding === 'base64') {
-                pk = convertValue(pk, 'base64');
-                sk = convertValue(sk, 'base64');
-            }
-
-            document.getElementById('slh-pk-out').value = pk;
-            document.getElementById('slh-sk-out').value = sk;
-            
-            // Clear outputs of other operations
-            document.getElementById('slh-sig-out').value = '';
+            setVal('slh-pk-out', formatKey(keypair.public_key));
+            setVal('slh-sk-out', formatKey(keypair.secret_key));
+            setVal('slh-sig-out', '');
             slhVerifyStatus.className = 'verify-status hidden';
         } catch (err) {
             showAlert(`Key Generation Error: ${err.message || err}`, 'error');
@@ -439,96 +324,30 @@ async function runPlayground() {
 
     slhSignBtn.addEventListener('click', () => {
         hideAlert();
-        // Give visual indicator of working since SLH is slow
-        slhSignBtn.disabled = true;
-        const originalText = slhSignBtn.textContent;
-        slhSignBtn.textContent = 'Computing Signature (please wait)...';
-
-        setTimeout(() => {
+        withBusyButton(slhSignBtn, 'Computing Signature (please wait)...', () => {
             try {
-                let skVal = document.getElementById('slh-sk-sign').value;
-                if (!skVal.trim()) {
-                    const generatedSk = document.getElementById('slh-sk-out').value;
-                    if (generatedSk.trim()) {
-                        skVal = generatedSk;
-                        document.getElementById('slh-sk-sign').value = skVal;
-                    }
-                }
-
-                const sk = validateAndTrim(skVal, "Secret Key (sk)", 64);
-                const msgText = document.getElementById('slh-msg-sign').value;
-                const msgBytes = new TextEncoder().encode(msgText);
-
-                const sig = slh_dsa_128s_sign(sk, msgBytes);
-                document.getElementById('slh-sig-out').value = sig;
+                const sk = validateAndTrim(autofill('slh-sk-sign', 'slh-sk-out'), "Secret Key (sk)", 64);
+                const msgBytes = new TextEncoder().encode(valOf('slh-msg-sign'));
+                setVal('slh-sig-out', slh_dsa_128s_sign(sk, msgBytes));
             } catch (err) {
                 showAlert(`Signing Error: ${err.message || err}`, 'error');
-            } finally {
-                slhSignBtn.disabled = false;
-                slhSignBtn.textContent = originalText;
             }
-        }, 50); // SetTimeout to let UI paint loading state
+        });
     });
 
     slhVerifyBtn.addEventListener('click', () => {
         hideAlert();
         slhVerifyStatus.className = 'verify-status hidden';
-        slhVerifyBtn.disabled = true;
-        const originalText = slhVerifyBtn.textContent;
-        slhVerifyBtn.textContent = 'Verifying (please wait)...';
-
-        setTimeout(() => {
+        withBusyButton(slhVerifyBtn, 'Verifying (please wait)...', () => {
             try {
-                let pkVal = document.getElementById('slh-pk-verify').value;
-                if (!pkVal.trim()) {
-                    const generatedPk = document.getElementById('slh-pk-out').value;
-                    if (generatedPk.trim()) {
-                        pkVal = generatedPk;
-                        document.getElementById('slh-pk-verify').value = pkVal;
-                    }
-                }
-
-                let msgText = document.getElementById('slh-msg-verify').value;
-                if (!msgText.trim()) {
-                    const signMsg = document.getElementById('slh-msg-sign').value;
-                    if (signMsg.trim()) {
-                        msgText = signMsg;
-                        document.getElementById('slh-msg-verify').value = msgText;
-                    }
-                }
-
-                let sigVal = document.getElementById('slh-sig-verify').value;
-                if (!sigVal.trim()) {
-                    const generatedSig = document.getElementById('slh-sig-out').value;
-                    if (generatedSig.trim()) {
-                        sigVal = generatedSig;
-                        document.getElementById('slh-sig-verify').value = sigVal;
-                    }
-                }
-
-                const pk = validateAndTrim(pkVal, "Public Key (pk)", 32);
-                const sig = validateAndTrim(sigVal, "Signature", 7836);
-                const msgBytes = new TextEncoder().encode(msgText);
-
-                const isValid = slh_dsa_128s_verify(pk, msgBytes, sig);
-                
-                slhVerifyStatus.className = 'verify-status';
-                if (isValid) {
-                    slhVerifyStatus.classList.add('success');
-                    slhVerifyStatus.querySelector('.status-icon').innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>';
-                    slhVerifyStatus.querySelector('.status-text').textContent = 'Signature is VALID';
-                } else {
-                    slhVerifyStatus.classList.add('failure');
-                    slhVerifyStatus.querySelector('.status-icon').innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-                    slhVerifyStatus.querySelector('.status-text').textContent = 'Signature is INVALID';
-                }
+                const pk = validateAndTrim(autofill('slh-pk-verify', 'slh-pk-out'), "Public Key (pk)", 32);
+                const msgText = autofill('slh-msg-verify', 'slh-msg-sign');
+                const sig = validateAndTrim(autofill('slh-sig-verify', 'slh-sig-out'), "Signature", 7836);
+                setVerifyStatus(slhVerifyStatus, slh_dsa_128s_verify(pk, new TextEncoder().encode(msgText), sig));
             } catch (err) {
                 showAlert(`Verification Error: ${err.message || err}`, 'error');
-            } finally {
-                slhVerifyBtn.disabled = false;
-                slhVerifyBtn.textContent = originalText;
             }
-        }, 50);
+        });
     });
 }
 

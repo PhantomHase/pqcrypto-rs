@@ -153,7 +153,9 @@ pqcrypto-rs/
 │       └── lib.rs          # Facade and wrappers for browser runtime
 ├── pqcrypto-cli/           # CLI tool
 │   ├── src/main.rs
-│   └── examples/basic_usage.rs
+│   └── tests/kat_tests.rs
+├── examples/               # Usage examples
+│   └── basic_usage.rs
 ├── playground/             # Interactive browser-based cryptographic playground
 │   ├── index.html
 │   ├── style.css
@@ -293,13 +295,12 @@ cargo doc --open
 | `sha3` | SHA3-256, SHA3-512, SHAKE-128, SHAKE-256 |
 | `subtle` | Constant-time comparison primitives |
 | `zeroize` | Secure memory zeroization |
-| `serde` / `serde_json` | Key serialization |
-| `base64` | Binary-to-text encoding |
+| `base64` / `hex` | Binary-to-text encoding (WASM) |
 | `aes-gcm` | AES-256-GCM authenticated encryption |
-| `hkdf` / `sha2` | Key derivation (HKDF-SHA256) |
+| `hkdf` / `sha2` | Key derivation (HKDF-SHA256) & SLH-DSA |
 | `clap` | CLI argument parsing |
-| `criterion` | Statistical benchmarking |
 | `anyhow` | Error handling |
+| `wasm-bindgen` | WebAssembly bindings |
 
 ## License
 

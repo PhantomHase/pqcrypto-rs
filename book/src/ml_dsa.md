@@ -11,7 +11,7 @@ ML-DSA is a Module-Lattice Digital Signature Algorithm standard. This implementa
 - \\(\\omega\\) = 60 (Hint weight bound)
 - Public Key Size: 1952 bytes
 - Secret Key Size: 2912 bytes
-- Signature Size: 6688 bytes
+- Signature Size: 6704 bytes
 
 ## Compliance & Security Features
 - **Strict Deserialization Verification**: Enforces exact length constraints and bounds checks on deserialized secret keys to prevent malformed key attacks.

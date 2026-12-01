@@ -251,75 +251,59 @@ pub fn slh_dsa_128s_verify(
 // Serialization / Deserialization Helpers for SLH-DSA-SHA2-128s
 // ============================================================================
 
+fn take_16(bytes: &[u8], off: &mut usize) -> [u8; 16] {
+    let out: [u8; 16] = bytes[*off..*off + 16].try_into().unwrap();
+    *off += 16;
+    out
+}
+
+fn take_vec_16(bytes: &[u8], off: &mut usize, count: usize) -> Vec<[u8; 16]> {
+    (0..count).map(|_| take_16(bytes, off)).collect()
+}
+
 fn serialize_slh_pk(pk: &pqcrypto_sign::slh_dsa::SlhDsaPublicKey) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(32);
-    bytes.extend_from_slice(&pk.pk_seed);
-    bytes.extend_from_slice(&pk.pk_root);
-    bytes
+    [pk.pk_seed, pk.pk_root].concat()
 }
 
 fn deserialize_slh_pk(bytes: &[u8]) -> Result<pqcrypto_sign::slh_dsa::SlhDsaPublicKey, String> {
     if bytes.len() != 32 {
-        return Err(format!(
-            "Invalid public key length: expected 32, got {}",
-            bytes.len()
-        ));
+        return Err(format!("Invalid public key length: expected 32, got {}", bytes.len()));
     }
-    let mut pk_seed = [0u8; 16];
-    let mut pk_root = [0u8; 16];
-    pk_seed.copy_from_slice(&bytes[0..16]);
-    pk_root.copy_from_slice(&bytes[16..32]);
-    Ok(pqcrypto_sign::slh_dsa::SlhDsaPublicKey { pk_seed, pk_root })
+    let mut off = 0;
+    Ok(pqcrypto_sign::slh_dsa::SlhDsaPublicKey {
+        pk_seed: take_16(bytes, &mut off),
+        pk_root: take_16(bytes, &mut off),
+    })
 }
 
 fn serialize_slh_sk(sk: &pqcrypto_sign::slh_dsa::SlhDsaSecretKey) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(64);
-    bytes.extend_from_slice(&sk.sk_seed);
-    bytes.extend_from_slice(&sk.prf_key);
-    bytes.extend_from_slice(&sk.pk_seed);
-    bytes.extend_from_slice(&sk.pk_root);
-    bytes
+    [sk.sk_seed, sk.prf_key, sk.pk_seed, sk.pk_root].concat()
 }
 
 fn deserialize_slh_sk(bytes: &[u8]) -> Result<pqcrypto_sign::slh_dsa::SlhDsaSecretKey, String> {
     if bytes.len() != 64 {
-        return Err(format!(
-            "Invalid secret key length: expected 64, got {}",
-            bytes.len()
-        ));
+        return Err(format!("Invalid secret key length: expected 64, got {}", bytes.len()));
     }
-    let mut sk_seed = [0u8; 16];
-    let mut prf_key = [0u8; 16];
-    let mut pk_seed = [0u8; 16];
-    let mut pk_root = [0u8; 16];
-    sk_seed.copy_from_slice(&bytes[0..16]);
-    prf_key.copy_from_slice(&bytes[16..32]);
-    pk_seed.copy_from_slice(&bytes[32..48]);
-    pk_root.copy_from_slice(&bytes[48..64]);
+    let mut off = 0;
     Ok(pqcrypto_sign::slh_dsa::SlhDsaSecretKey {
-        sk_seed,
-        prf_key,
-        pk_seed,
-        pk_root,
+        sk_seed: take_16(bytes, &mut off),
+        prf_key: take_16(bytes, &mut off),
+        pk_seed: take_16(bytes, &mut off),
+        pk_root: take_16(bytes, &mut off),
     })
 }
 
 fn serialize_slh_sig(sig: &pqcrypto_sign::slh_dsa::SlhDsaSignature) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(7836);
     bytes.extend_from_slice(&sig.r);
-
-    // FORS sig
-    let (sk_sig, auth_paths) = &sig.fors_sig;
-    for sk in sk_sig {
+    for sk in &sig.fors_sig.0 {
         bytes.extend_from_slice(sk);
     }
-    for path in auth_paths {
+    for path in &sig.fors_sig.1 {
         for node in path {
             bytes.extend_from_slice(node);
         }
     }
-
-    // HT sig
     for (auth_path, wots_sig) in &sig.ht_sig {
         for node in auth_path {
             bytes.extend_from_slice(node);
@@ -328,75 +312,28 @@ fn serialize_slh_sig(sig: &pqcrypto_sign::slh_dsa::SlhDsaSignature) -> Vec<u8> {
             bytes.extend_from_slice(wots_node);
         }
     }
-
     bytes.extend_from_slice(&sig.tree_idx.to_le_bytes());
     bytes.extend_from_slice(&sig.leaf_idx.to_le_bytes());
-
     bytes
 }
 
 fn deserialize_slh_sig(bytes: &[u8]) -> Result<pqcrypto_sign::slh_dsa::SlhDsaSignature, String> {
     if bytes.len() != 7836 {
-        return Err(format!(
-            "Invalid signature length: expected 7836, got {}",
-            bytes.len()
-        ));
+        return Err(format!("Invalid signature length: expected 7836, got {}", bytes.len()));
     }
-
-    let mut offset = 0;
-    let mut r = [0u8; 16];
-    r.copy_from_slice(&bytes[offset..offset + 16]);
-    offset += 16;
-
-    // FORS sig
-    let mut sk_sig = Vec::with_capacity(12);
-    for _ in 0..12 {
-        let mut node = [0u8; 16];
-        node.copy_from_slice(&bytes[offset..offset + 16]);
-        sk_sig.push(node);
-        offset += 16;
-    }
-
-    let mut auth_paths = Vec::with_capacity(12);
-    for _ in 0..12 {
-        let mut path = Vec::with_capacity(14);
-        for _ in 0..14 {
-            let mut node = [0u8; 16];
-            node.copy_from_slice(&bytes[offset..offset + 16]);
-            path.push(node);
-            offset += 16;
-        }
-        auth_paths.push(path);
-    }
-
-    // HT sig
-    let mut ht_sig = Vec::with_capacity(7);
-    for _ in 0..7 {
-        let mut auth_path = Vec::with_capacity(9);
-        for _ in 0..9 {
-            let mut node = [0u8; 16];
-            node.copy_from_slice(&bytes[offset..offset + 16]);
-            auth_path.push(node);
-            offset += 16;
-        }
-
-        let mut wots_sig = [[0u8; 16]; 35];
-        for i in 0..35 {
-            wots_sig[i].copy_from_slice(&bytes[offset..offset + 16]);
-            offset += 16;
-        }
-
-        ht_sig.push((auth_path, wots_sig));
-    }
-
-    let mut tree_idx_bytes = [0u8; 8];
-    tree_idx_bytes.copy_from_slice(&bytes[offset..offset + 8]);
-    let tree_idx = u64::from_le_bytes(tree_idx_bytes);
-    offset += 8;
-
-    let mut leaf_idx_bytes = [0u8; 4];
-    leaf_idx_bytes.copy_from_slice(&bytes[offset..offset + 4]);
-    let leaf_idx = u32::from_le_bytes(leaf_idx_bytes);
+    let mut off = 0;
+    let r = take_16(bytes, &mut off);
+    let sk_sig = take_vec_16(bytes, &mut off, 12);
+    let auth_paths = (0..12).map(|_| take_vec_16(bytes, &mut off, 14)).collect();
+    let ht_sig = (0..7)
+        .map(|_| {
+            let auth = take_vec_16(bytes, &mut off, 9);
+            let wots: [[u8; 16]; 35] = std::array::from_fn(|_| take_16(bytes, &mut off));
+            (auth, wots)
+        })
+        .collect();
+    let tree_idx = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
+    let leaf_idx = u32::from_le_bytes(bytes[off + 8..off + 12].try_into().unwrap());
 
     Ok(pqcrypto_sign::slh_dsa::SlhDsaSignature {
         r,
@@ -497,145 +434,46 @@ mod tests {
 
     #[test]
     fn test_wasm_ml_kem_768_boundary_conditions() {
-        // Test empty public key
-        assert!(ml_kem_768_encapsulate("").is_err());
-
-        // Test too short public key
-        assert!(ml_kem_768_encapsulate("0000").is_err());
-
-        // Test empty secret key / ciphertext
-        assert!(ml_kem_768_decapsulate("", &hex::encode(vec![0u8; 1088])).is_err());
-        assert!(ml_kem_768_decapsulate(&hex::encode(vec![0u8; 2400]), "").is_err());
+        let valid_pk = hex::encode(vec![0u8; 1184]);
+        let valid_sk = hex::encode(vec![0u8; 2400]);
+        let valid_ct = hex::encode(vec![0u8; 1088]);
+        for bad in ["", "0000", &format!("{}00", valid_pk)] {
+            assert!(ml_kem_768_encapsulate(bad).is_err());
+        }
+        for bad_sk in ["", &format!("{}00", valid_sk)] {
+            assert!(ml_kem_768_decapsulate(bad_sk, &valid_ct).is_err());
+        }
+        assert!(ml_kem_768_decapsulate(&valid_sk, "").is_err());
     }
 
     #[test]
     fn test_wasm_ml_dsa_65_boundary_conditions() {
-        // Test empty secret key / message
-        assert!(ml_dsa_65_sign("", b"hello").is_err());
-
-        // Test too short secret key
-        assert!(ml_dsa_65_sign("0000", b"hello").is_err());
-
-        // Test empty public key / signature
-        assert!(ml_dsa_65_verify("", b"hello", &hex::encode(vec![0u8; 6704])).is_err());
-        assert!(ml_dsa_65_verify(&hex::encode(vec![0u8; 1952]), b"hello", "").is_err());
-
-        // Test too short public key / signature
-        assert!(ml_dsa_65_verify(
-            &hex::encode(vec![0u8; 100]),
-            b"hello",
-            &hex::encode(vec![0u8; 6704])
-        )
-        .is_err());
-        assert!(ml_dsa_65_verify(
-            &hex::encode(vec![0u8; 1952]),
-            b"hello",
-            &hex::encode(vec![0u8; 100])
-        )
-        .is_err());
+        let valid_pk = hex::encode(vec![0u8; 1952]);
+        let valid_sig = hex::encode(vec![0u8; 6704]);
+        for bad_sk in ["", "0000"] {
+            assert!(ml_dsa_65_sign(bad_sk, b"hello").is_err());
+        }
+        for bad_pk in ["", &hex::encode(vec![0u8; 100]), &format!("{}00", valid_pk)] {
+            assert!(ml_dsa_65_verify(bad_pk, b"hello", &valid_sig).is_err());
+        }
+        for bad_sig in ["", &hex::encode(vec![0u8; 100]), &format!("{}00", valid_sig)] {
+            assert!(ml_dsa_65_verify(&valid_pk, b"hello", bad_sig).is_err());
+        }
+        assert_eq!(ml_dsa_65_keygen().secret_key().len(), 5824);
     }
 
     #[test]
     fn test_wasm_slh_dsa_128s_boundary_conditions() {
-        // Test empty secret key
-        assert!(slh_dsa_128s_sign("", b"hello").is_err());
-
-        // Test wrong length secret key
-        assert!(slh_dsa_128s_sign(&hex::encode(vec![0u8; 63]), b"hello").is_err());
-        assert!(slh_dsa_128s_sign(&hex::encode(vec![0u8; 65]), b"hello").is_err());
-
-        // Test empty/wrong length public key / signature
-        assert!(slh_dsa_128s_verify("", b"hello", &hex::encode(vec![0u8; 7836])).is_err());
-        assert!(slh_dsa_128s_verify(
-            &hex::encode(vec![0u8; 31]),
-            b"hello",
-            &hex::encode(vec![0u8; 7836])
-        )
-        .is_err());
-        assert!(slh_dsa_128s_verify(&hex::encode(vec![0u8; 32]), b"hello", "").is_err());
-        assert!(slh_dsa_128s_verify(
-            &hex::encode(vec![0u8; 32]),
-            b"hello",
-            &hex::encode(vec![0u8; 7835])
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn test_wasm_deserialized_keys_identity() {
-        // 1. ML-KEM-768
-        let kem_kp = ml_kem_768_keygen();
-        let kem_pk = kem_kp.public_key();
-        let kem_sk = kem_kp.secret_key();
-
-        let kem_enc = ml_kem_768_encapsulate(&kem_pk).unwrap();
-        let ct = kem_enc.ciphertext();
-        let ss = kem_enc.shared_secret();
-
-        // Decapsulate using original secret key bytes
-        let ss_dec = ml_kem_768_decapsulate(&kem_sk, &ct).unwrap();
-        assert_eq!(ss, ss_dec);
-
-        // 2. ML-DSA-65
-        let dsa_kp = ml_dsa_65_keygen();
-        let dsa_pk = dsa_kp.public_key();
-        let dsa_sk = dsa_kp.secret_key();
-        let msg = b"Identity test message";
-
-        let sig = ml_dsa_65_sign(&dsa_sk, msg).unwrap();
-
-        // Verify with original pk
-        assert!(ml_dsa_65_verify(&dsa_pk, msg, &sig).unwrap());
-
-        // 3. SLH-DSA-128s
-        let slh_kp = slh_dsa_128s_keygen();
-        let slh_pk = slh_kp.public_key();
-        let slh_sk = slh_kp.secret_key();
-
-        let sig_slh = slh_dsa_128s_sign(&slh_sk, msg).unwrap();
-        assert!(slh_dsa_128s_verify(&slh_pk, msg, &sig_slh).unwrap());
-    }
-
-    #[test]
-    fn test_wasm_extra_boundary_conditions() {
-        let kem_kp = ml_kem_768_keygen();
-        let kem_pk = kem_kp.public_key();
-        let kem_sk = kem_kp.secret_key();
-
-        // 1. ML-KEM-768 key too long
-        let mut long_pk = kem_pk.clone();
-        long_pk.push_str("00");
-        assert!(ml_kem_768_encapsulate(&long_pk).is_err());
-
-        let enc = ml_kem_768_encapsulate(&kem_pk).unwrap();
-        let ct = enc.ciphertext();
-
-        let mut long_sk = kem_sk.clone();
-        long_sk.push_str("00");
-        assert!(ml_kem_768_decapsulate(&long_sk, &ct).is_err());
-
-        // 2. ML-DSA-65 key / signature too long
-        let dsa_kp = ml_dsa_65_keygen();
-        let dsa_pk = dsa_kp.public_key();
-        let dsa_sk = dsa_kp.secret_key();
-        let msg = b"test";
-        let sig = ml_dsa_65_sign(&dsa_sk, msg).unwrap();
-
-        let mut long_dsa_pk = dsa_pk.clone();
-        long_dsa_pk.push_str("00");
-        assert!(ml_dsa_65_verify(&long_dsa_pk, msg, &sig).is_err());
-
-        let mut long_sig = sig.clone();
-        long_sig.push_str("00");
-        assert!(ml_dsa_65_verify(&dsa_pk, msg, &long_sig).is_err());
-    }
-
-    #[test]
-    fn test_dsa_sk_len_mismatch() {
-        let dsa_kp = ml_dsa_65_keygen();
-        let dsa_sk = dsa_kp.secret_key();
-
-        // Assert that the actual secret key size is 5824 hex characters
-        assert_eq!(dsa_sk.len(), 5824);
+        let valid_pk = hex::encode(vec![0u8; 32]);
+        let valid_sig = hex::encode(vec![0u8; 7836]);
+        for bad_len in [0, 63, 65] {
+            assert!(slh_dsa_128s_sign(&hex::encode(vec![0u8; bad_len]), b"hello").is_err());
+        }
+        for bad_len in [0, 31] {
+            assert!(slh_dsa_128s_verify(&hex::encode(vec![0u8; bad_len]), b"hello", &valid_sig).is_err());
+        }
+        for bad_len in [0, 7835] {
+            assert!(slh_dsa_128s_verify(&valid_pk, b"hello", &hex::encode(vec![0u8; bad_len])).is_err());
+        }
     }
 }

@@ -50,28 +50,8 @@ pub fn verify(pk: &MlDsa65PublicKey, message: &[u8], sig: &MlDsa65Signature) -> 
 pub struct MlDsa65PublicKey(MlDsaPublicKey);
 
 impl MlDsa65PublicKey {
-    /// Serialize to bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&self.0.rho);
-        // Encode t1 polynomials (10 bits per coefficient)
-        for poly in &self.0.t1.polys {
-            let mut acc: u32 = 0;
-            let mut bits: u32 = 0;
-            for &c in &poly.coeffs {
-                acc |= ((c as u32) & 0x3FF) << bits;
-                bits += 10;
-                while bits >= 8 {
-                    bytes.push((acc & 0xFF) as u8);
-                    acc >>= 8;
-                    bits -= 8;
-                }
-            }
-            if bits > 0 {
-                bytes.push((acc & 0xFF) as u8);
-            }
-        }
-        bytes
+        crate::ml_dsa::encode_pk_bytes(&self.0.rho, &self.0.t1)
     }
 
     /// Deserialize from bytes.

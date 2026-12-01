@@ -76,7 +76,6 @@ pub fn encapsulate_internal(
 /// let (pk, sk) = keygen();
 /// let (ct, ss) = encapsulate(&pk).unwrap();
 /// let recovered_ss = decapsulate(&sk, &ct).unwrap();
-/// // Note: Due to lossy compression, shared secrets may differ slightly
 /// assert_eq!(recovered_ss.as_bytes().len(), 32);
 /// ```
 pub fn decapsulate(
@@ -172,38 +171,36 @@ impl SharedSecret {
     }
 }
 
+fn hybrid_cipher(ss: &SharedSecret) -> Result<aes_gcm::Aes256Gcm, KemError> {
+    use aes_gcm::KeyInit;
+    let key_bytes = pqcrypto_core::sym::hkdf_extract_expand(
+        ss.as_bytes(),
+        b"aes-256-gcm-key",
+        b"pqcrypto-rs-hybrid-v1",
+        32,
+    );
+    aes_gcm::Aes256Gcm::new_from_slice(&key_bytes)
+        .map_err(|e| KemError::SerializationError(e.to_string()))
+}
+
 pub fn hybrid_encrypt(
     pk: &MlKem768PublicKey,
     message: &[u8],
     aad: &[u8],
 ) -> Result<(Vec<u8>, MlKem768Ciphertext), KemError> {
-    use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
-    use pqcrypto_core::sym::hkdf_extract_expand;
+    use aes_gcm::aead::Aead;
     use rand::RngCore;
 
-    // Step 1: ML-KEM encapsulation
     let (ct, ss) = encapsulate(pk)?;
+    let cipher = hybrid_cipher(&ss)?;
 
-    // Step 2: Derive AES key using HKDF
-    let salt = b"pqcrypto-rs-hybrid-v1";
-    let info = b"aes-256-gcm-key";
-    let key_bytes = hkdf_extract_expand(ss.as_bytes(), info, salt, 32);
-
-    // Step 3: Encrypt with AES-256-GCM
-    let cipher = Aes256Gcm::new_from_slice(&key_bytes)
-        .map_err(|e| KemError::SerializationError(e.to_string()))?;
-
-    // Generate a random 12-byte nonce
     let mut nonce_bytes = [0u8; 12];
     rand::rng().fill_bytes(&mut nonce_bytes);
-    let nonce = aes_gcm::Nonce::from_slice(&nonce_bytes);
-
     let payload = aes_gcm::aead::Payload { msg: message, aad };
     let encrypted = cipher
-        .encrypt(nonce, payload)
+        .encrypt(aes_gcm::Nonce::from_slice(&nonce_bytes), payload)
         .map_err(|e| KemError::SerializationError(e.to_string()))?;
 
-    // Prepend nonce to ciphertext output
     let mut output = Vec::with_capacity(12 + encrypted.len());
     output.extend_from_slice(&nonce_bytes);
     output.extend_from_slice(&encrypted);
@@ -212,44 +209,24 @@ pub fn hybrid_encrypt(
 }
 
 /// Hybrid decryption: ML-KEM + AES-256-GCM.
-///
-/// Decrypts a message using:
-/// 1. ML-KEM decapsulation to recover shared secret
-/// 2. HKDF to derive AES-256 key
-/// 3. AES-256-GCM to decrypt
 pub fn hybrid_decrypt(
     sk: &MlKem768SecretKey,
     ct: &MlKem768Ciphertext,
     ciphertext: &[u8],
     aad: &[u8],
 ) -> Result<Vec<u8>, KemError> {
-    use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit};
-    use pqcrypto_core::sym::hkdf_extract_expand;
-
-    // Step 1: ML-KEM decapsulation
-    let ss = decapsulate(sk, ct)?;
-
-    // Step 2: Derive AES key using HKDF
-    let salt = b"pqcrypto-rs-hybrid-v1";
-    let info = b"aes-256-gcm-key";
-    let key_bytes = hkdf_extract_expand(ss.as_bytes(), info, salt, 32);
-
-    // Step 3: Decrypt with AES-256-GCM
-    let cipher = Aes256Gcm::new_from_slice(&key_bytes)
-        .map_err(|e| KemError::SerializationError(e.to_string()))?;
+    use aes_gcm::aead::Aead;
 
     if ciphertext.len() < 12 {
         return Err(KemError::SerializationError("Ciphertext too short".into()));
     }
+    let ss = decapsulate(sk, ct)?;
+    let cipher = hybrid_cipher(&ss)?;
     let (nonce_bytes, aes_ciphertext) = ciphertext.split_at(12);
-    let nonce = aes_gcm::Nonce::from_slice(nonce_bytes);
-
     let payload = aes_gcm::aead::Payload { msg: aes_ciphertext, aad };
-    let plaintext = cipher
-        .decrypt(nonce, payload)
-        .map_err(|e| KemError::SerializationError(e.to_string()))?;
-
-    Ok(plaintext)
+    cipher
+        .decrypt(aes_gcm::Nonce::from_slice(nonce_bytes), payload)
+        .map_err(|e| KemError::SerializationError(e.to_string()))
 }
 
 #[cfg(test)]

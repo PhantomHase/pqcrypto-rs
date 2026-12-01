@@ -26,9 +26,7 @@ use pqcrypto_kem::api as kem;
 use pqcrypto_sign::api as sign;
 
 #[derive(Parser)]
-#[command(name = "pqcrypto")]
-#[command(version = "0.1.0")]
-#[command(about = "Post-Quantum Cryptography CLI tool", long_about = None)]
+#[command(name = "pqcrypto", version, about = "Post-Quantum Cryptography CLI tool")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,

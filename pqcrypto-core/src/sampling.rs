@@ -71,75 +71,44 @@ pub fn sample_cbd_vec(k: usize, eta: usize, bytes: &[u8]) -> Vec<Poly> {
         .collect()
 }
 
-/// Sample a polynomial from a uniform distribution using rejection sampling.
-///
-/// Given a stream of pseudorandom bytes, generates coefficients uniformly
-/// in [0, q) by rejecting values >= q. This is the "sampleNTT" function
-/// from FIPS 203 Section 4.2.2.
+fn push_uniform_pair(poly: &mut Poly, coeff_idx: &mut usize, b: [u8; 3]) {
+    let d1 = b[0] as u16 | ((b[1] as u16 & 0x0F) << 8);
+    let d2 = (b[1] as u16 >> 4) | ((b[2] as u16) << 4);
+    for d in [d1, d2] {
+        if d < Q && *coeff_idx < N {
+            poly.coeffs[*coeff_idx] = d;
+            *coeff_idx += 1;
+        }
+    }
+}
+
+/// Sample a polynomial from a uniform distribution using rejection sampling (FIPS 203 Section 4.2.2).
 pub fn sample_uniform(bytes: &[u8]) -> Poly {
     let mut poly = Poly::zero();
     let mut coeff_idx = 0;
-    let mut byte_idx = 0;
-
-    while coeff_idx < N && byte_idx + 3 <= bytes.len() {
-        let b0 = bytes[byte_idx] as u16;
-        let b1 = bytes[byte_idx + 1] as u16;
-        let b2 = bytes[byte_idx + 2] as u16;
-        byte_idx += 3;
-
-        let d1 = b0 | ((b1 & 0x0F) << 8);
-        let d2 = (b1 >> 4) | (b2 << 4);
-
-        if d1 < Q {
-            poly.coeffs[coeff_idx] = d1;
-            coeff_idx += 1;
-            if coeff_idx >= N {
-                break;
-            }
+    for chunk in bytes.chunks_exact(3) {
+        if coeff_idx >= N {
+            break;
         }
-        if d2 < Q {
-            poly.coeffs[coeff_idx] = d2;
-            coeff_idx += 1;
-        }
+        push_uniform_pair(&mut poly, &mut coeff_idx, [chunk[0], chunk[1], chunk[2]]);
     }
-
     poly
 }
 
 pub fn sample_ntt(seed_input: &[u8]) -> Poly {
     use sha3::digest::{ExtendableOutput, Update, XofReader};
-    use sha3::Shake128;
 
-    let mut hasher = Shake128::default();
+    let mut hasher = sha3::Shake128::default();
     Update::update(&mut hasher, seed_input);
     let mut reader = hasher.finalize_xof();
 
     let mut poly = Poly::zero();
     let mut coeff_idx = 0;
     let mut buf = [0u8; 3];
-
     while coeff_idx < N {
         reader.read(&mut buf);
-        let b0 = buf[0] as u16;
-        let b1 = buf[1] as u16;
-        let b2 = buf[2] as u16;
-
-        let d1 = b0 | ((b1 & 0x0F) << 8);
-        let d2 = (b1 >> 4) | (b2 << 4);
-
-        if d1 < Q {
-            poly.coeffs[coeff_idx] = d1;
-            coeff_idx += 1;
-            if coeff_idx >= N {
-                break;
-            }
-        }
-        if d2 < Q {
-            poly.coeffs[coeff_idx] = d2;
-            coeff_idx += 1;
-        }
+        push_uniform_pair(&mut poly, &mut coeff_idx, buf);
     }
-
     poly
 }
 

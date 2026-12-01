@@ -15,14 +15,13 @@
 
 use pqcrypto_core::ntt::{ntt_forward, ntt_pointwise};
 use pqcrypto_core::poly::Poly;
-use pqcrypto_core::sampling::{sample_cbd, sample_cbd_vec, sample_uniform};
-use pqcrypto_core::sym::{g, prf, sha3_256, shake128_xof};
-use pqcrypto_core::{N, Q};
+use pqcrypto_core::sym::{g, sha3_256};
+use pqcrypto_core::N;
 
 use crate::encaps::{cpapke_encrypt, encode_message};
-use crate::keygen::{decode_pk, encode_pk, encode_sk, PublicKey, SecretKey};
+use crate::keygen::SecretKey;
 use crate::KemError;
-use crate::{CT_LEN, DU, DV, ETA1, ETA2, K, SEED_LEN, SS_LEN};
+use crate::{CT_LEN, DU, DV, K, SEED_LEN, SS_LEN};
 
 /// Decapsulate a ciphertext to recover the shared secret.
 ///
@@ -190,16 +189,11 @@ mod tests {
 
     #[test]
     fn test_full_kem_round_trip() {
-        // This test requires the full key structure
-        // We'll implement it once reconstruct_pk is complete
         let (pk, sk) = keygen();
         let m = [0x55u8; SEED_LEN];
 
         let (ct, ss_enc) = encaps_internal(&pk, &m).unwrap();
-
-        // Note: decaps will fail until reconstruct_pk is implemented
-        // For now, just verify that encaps works
-        assert_eq!(ct.len(), CT_LEN);
-        assert_eq!(ss_enc.len(), SS_LEN);
+        let ss_dec = decaps(&sk, &ct).unwrap();
+        assert_eq!(ss_dec, ss_enc);
     }
 }

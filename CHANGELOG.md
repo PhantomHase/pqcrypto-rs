@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-01
+
+### Changed
+- Removed unused dependencies across workspace manifests (`serde`, `serde_json`, `cipher`, `generic-array`, `typenum`, `rpassword`, `proptest`, `criterion`, and unused per-crate deps).
+- Deduplicated 12-bit KEM key encoding/decoding and matrix generation in `pqcrypto-kem`, public-key serialization and challenge hashing in `pqcrypto-sign`, XMSS verification in `slh_dsa.rs`, XOF/sampling helpers in `pqcrypto-core`, SLH-DSA serialization and boundary tests in `pqcrypto-wasm`, KAT test helpers in `pqcrypto-cli`, and UI helpers in `playground/index.js`.
+- Removed duplicate `pqcrypto-cli/examples/basic_usage.rs` (canonical example remains in `examples/basic_usage.rs`) and resolved compiler dead-code, unused-import, and deprecated `rand::thread_rng` warnings.
+
+### Fixed
+- Fixed ML-DSA-65 signature length validation and docs (`6,704` bytes instead of `6,688`) in `playground/index.html`, `playground/index.js`, and `book/src/ml_dsa.md`.
+- Made `pqcrypto` CLI version inherit from workspace `Cargo.toml` instead of hardcoding `0.1.0`.
+
+
+## [0.1.0] - 2026-05-01
+
 ### Added
 - WebAssembly binding crate `pqcrypto-wasm` exposing JS-friendly APIs for ML-KEM, ML-DSA, and SLH-DSA conforming to Hex and Base64 string formats.
 - Interactive, responsive, glassmorphic Browser Cryptographic Playground (`playground/`).
@@ -21,9 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Replaced fixed SLH-DSA hypertree indices with indices derived from `H_msg`.
 - Fixed CLI `sign` command to use the actual loaded secret key instead of a placeholder key.
-
-
-## [0.1.0] - 2026-05-01
 
 ### Added
 
@@ -80,4 +91,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ML-DSA signing incomplete (power2round/sample_in_ball issues)
 - Polynomial multiplication is O(n²) (NTT optimization planned)
 
+[0.1.1]: https://github.com/PhantomHase/pqcrypto-rs/releases/tag/v0.1.1
 [0.1.0]: https://github.com/PhantomHase/pqcrypto-rs/releases/tag/v0.1.0

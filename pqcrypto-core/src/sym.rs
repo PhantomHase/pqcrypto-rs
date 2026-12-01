@@ -7,109 +7,75 @@ use crate::N;
 
 use sha3::{
     digest::{ExtendableOutput, Update, XofReader},
-    Sha3_256, Sha3_512, Shake128, Shake256,
+    Digest, Sha3_256, Sha3_512, Shake128, Shake256,
 };
 
+fn xof_read<H: Default + Update + ExtendableOutput>(parts: &[&[u8]], out: &mut [u8]) {
+    let mut hasher = H::default();
+    for part in parts {
+        Update::update(&mut hasher, part);
+    }
+    hasher.finalize_xof().read(out);
+}
+
 /// SHAKE-128 XOF: extendable output function.
-///
-/// Used in ML-KEM for:
-/// - Matrix A generation (sampleNTT with seed ρ)
-/// - CPA encryption randomness
 pub fn shake128_xof(input: &[u8], output_len: usize) -> Vec<u8> {
-    use sha3::digest::Update;
-    let mut hasher = Shake128::default();
-    Update::update(&mut hasher, input);
-    let mut reader = hasher.finalize_xof();
     let mut output = vec![0u8; output_len];
-    reader.read(&mut output);
+    xof_read::<Shake128>(&[input], &mut output);
     output
 }
 
 /// SHAKE-256 XOF: extendable output function.
-///
-/// Used in ML-KEM for:
-/// - Key derivation (G function)
-/// - PRF (pseudorandom function)
 pub fn shake256_xof(input: &[u8], output_len: usize) -> Vec<u8> {
-    use sha3::digest::Update;
-    let mut hasher = Shake256::default();
-    Update::update(&mut hasher, input);
-    let mut reader = hasher.finalize_xof();
     let mut output = vec![0u8; output_len];
-    reader.read(&mut output);
+    xof_read::<Shake256>(&[input], &mut output);
     output
 }
 
 /// SHA3-256 hash function.
-///
-/// Returns a 32-byte digest.
 pub fn sha3_256(input: &[u8]) -> [u8; 32] {
-    use sha3::Digest;
     let mut hasher = Sha3_256::new();
     Digest::update(&mut hasher, input);
     hasher.finalize().into()
 }
 
 /// SHA3-512 hash function.
-///
-/// Returns a 64-byte digest.
 pub fn sha3_512(input: &[u8]) -> [u8; 64] {
-    use sha3::Digest;
     let mut hasher = Sha3_512::new();
     Digest::update(&mut hasher, input);
     hasher.finalize().into()
 }
 
 /// Domain-separated hash: H(b || input).
-///
-/// Used for domain separation in ML-KEM. The byte `b` is prepended
-/// before hashing.
 pub fn h(b: u8, input: &[u8]) -> [u8; 32] {
-    let mut data = Vec::with_capacity(1 + input.len());
-    data.push(b);
-    data.extend_from_slice(input);
-    sha3_256(&data)
+    let mut hasher = Sha3_256::new();
+    Digest::update(&mut hasher, [b]);
+    Digest::update(&mut hasher, input);
+    hasher.finalize().into()
 }
 
 /// PRF (Pseudorandom Function) for ML-KEM.
-///
-/// PRF(η, s, b) = SHAKE-256(s || b, η * N / 4)
-///
-/// Used for generating random coins during encryption.
 pub fn prf(eta: usize, seed: &[u8], b: u8) -> Vec<u8> {
-    let mut input = Vec::with_capacity(seed.len() + 1);
-    input.extend_from_slice(seed);
-    input.push(b);
-    shake256_xof(&input, eta * N / 4) // η * N / 4 bytes per polynomial
+    let mut output = vec![0u8; eta * N / 4];
+    xof_read::<Shake256>(&[seed, &[b]], &mut output);
+    output
 }
 
-/// J (jacobian) function for ML-KEM.
-///
-/// J(s) = SHAKE-256(s, 32)
-/// Used in the Fujisaki-Okamoto transform.
+/// J function for ML-KEM: SHAKE-256(input, 32).
 pub fn j(input: &[u8]) -> [u8; 32] {
-    let output = shake256_xof(input, 32);
     let mut result = [0u8; 32];
-    result.copy_from_slice(&output);
+    xof_read::<Shake256>(&[input], &mut result);
     result
 }
 
-/// G function for ML-KEM.
-///
-/// G(s) = SHA3-512(s)
-/// Used for deriving (z, c) from the random coins.
+/// G function for ML-KEM: SHA3-512(input).
 pub fn g(input: &[u8]) -> [u8; 64] {
     sha3_512(input)
 }
 
 /// HKDF-SHA256 Extract-and-Expand for hybrid encryption.
-///
-/// Derives a key from a shared secret using HKDF.
 pub fn hkdf_extract_expand(ikm: &[u8], info: &[u8], salt: &[u8], len: usize) -> Vec<u8> {
-    use hkdf::Hkdf;
-    use sha2::Sha256;
-
-    let hk = Hkdf::<sha2::Sha256>::new(Some(salt), ikm);
+    let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), ikm);
     let mut okm = vec![0u8; len];
     hk.expand(info, &mut okm).expect("HKDF expand failed");
     okm

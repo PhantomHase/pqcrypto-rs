@@ -128,9 +128,9 @@ impl MlDsaPoly {
         let mut count = 0;
 
         for i in 0..N {
-            let r1 = Self::decompose_single(r.coeffs[i], gamma2);
+            let r1 = Self::decompose_coeff(r.coeffs[i], gamma2).0;
             let rz = (r.coeffs[i] as i64 + z.coeffs[i] as i64).rem_euclid(Q as i64) as i32;
-            let rz1 = Self::decompose_single(rz, gamma2);
+            let rz1 = Self::decompose_coeff(rz, gamma2).0;
 
             if r1 != rz1 {
                 hint.coeffs[i] = 1;
@@ -141,9 +141,7 @@ impl MlDsaPoly {
         (hint, count)
     }
 
-    /// Helper: compute high bits of r with respect to γ₂.
-    /// This is the "decompose" function from FIPS 204.
-    /// Input r is in [0, q). Returns r1 such that r = r1 * 2γ₂ + r0.
+    /// Helper: compute high and low bits of r with respect to γ₂ (FIPS 204 Decompose).
     fn decompose_coeff(r: i32, gamma2: i32) -> (i32, i32) {
         let r_plus = r.rem_euclid(Q as i32);
         let alpha = 2 * gamma2;
@@ -156,10 +154,6 @@ impl MlDsaPoly {
         } else {
             ((r_plus - r0_centered) / alpha, r0_centered)
         }
-    }
-
-    fn decompose_single(r: i32, gamma2: i32) -> i32 {
-        Self::decompose_coeff(r, gamma2).0
     }
 
     /// UseHint: apply hint to adjust rounding.
@@ -261,8 +255,12 @@ impl PolyVec {
 
     /// Reduce all polynomials to centered representation.
     pub fn reduce_centered(&self) -> Self {
+        self.map(MlDsaPoly::reduce_centered)
+    }
+
+    fn map(&self, mut f: impl FnMut(&MlDsaPoly) -> MlDsaPoly) -> Self {
         Self {
-            polys: self.polys.iter().map(|p| p.reduce_centered()).collect(),
+            polys: self.polys.iter().map(&mut f).collect(),
         }
     }
 }
@@ -316,10 +314,10 @@ fn poly_mul(a: &MlDsaPoly, b: &MlDsaPoly) -> MlDsaPoly {
 // ML-DSA Hash Functions
 // ============================================================================
 
-use sha3::Digest;
+use pqcrypto_core::sym::{sha3_256, sha3_512, shake256_xof};
 use sha3::{
     digest::{ExtendableOutput, Update, XofReader},
-    Sha3_256, Sha3_512, Shake128, Shake256,
+    Shake128, Shake256,
 };
 
 /// H_η: Sample polynomial with coefficients in [-η, η] using SHAKE-256.
@@ -464,28 +462,26 @@ fn sample_in_ball(seed: &[u8]) -> MlDsaPoly {
     poly
 }
 
-/// H_384: Hash function (SHAKE-256 outputting 48 bytes).
 fn h384(input: &[u8]) -> [u8; 48] {
-    let mut hasher = Shake256::default();
-    Update::update(&mut hasher, input);
-    let mut reader = hasher.finalize_xof();
-    let mut out = [0u8; 48];
-    reader.read(&mut out);
-    out
+    shake256_xof(input, 48).try_into().unwrap()
 }
 
-/// H: Hash function (SHA3-512).
-fn h512(input: &[u8]) -> [u8; 64] {
-    let mut hasher = Sha3_512::new();
-    Digest::update(&mut hasher, input);
-    hasher.finalize().into()
+fn compute_mu(tr: &[u8; SEED_LEN], message: &[u8]) -> [u8; 32] {
+    let mut mu_input = Vec::with_capacity(SEED_LEN + message.len());
+    mu_input.extend_from_slice(tr);
+    mu_input.extend_from_slice(message);
+    sha3_256(&mu_input)
 }
 
-/// H_256: Hash function (SHA3-256).
-fn h256(input: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha3_256::new();
-    Digest::update(&mut hasher, input);
-    hasher.finalize().into()
+fn hash_challenge(mu: &[u8; 32], w1: &PolyVec) -> [u8; 48] {
+    let mut c_input = Vec::with_capacity(32 + K * N * 2);
+    c_input.extend_from_slice(mu);
+    for poly in &w1.polys {
+        for &coeff in &poly.coeffs {
+            c_input.extend_from_slice(&(coeff as u16).to_le_bytes());
+        }
+    }
+    h384(&c_input)
 }
 
 // ============================================================================
@@ -617,37 +613,26 @@ pub struct MlDsaSignature {
 pub fn keygen() -> (MlDsaPublicKey, MlDsaSecretKey) {
     use rand::RngCore;
 
-    let mut rng = rand::thread_rng();
-
-    // Step 1: Generate random seed ζ
     let mut zeta = [0u8; SEED_LEN];
-    rng.fill_bytes(&mut zeta);
+    rand::rng().fill_bytes(&mut zeta);
 
     keygen_internal(&zeta)
 }
 
 /// Internal key generation with explicit seed.
 pub fn keygen_internal(zeta: &[u8; SEED_LEN]) -> (MlDsaPublicKey, MlDsaSecretKey) {
-    // Step 2: (ρ, K, ρ') = H(ζ || k || l)
-    let mut h_input = Vec::with_capacity(SEED_LEN + 2);
-    h_input.extend_from_slice(zeta);
-    h_input.push(K as u8);
-    h_input.push(L as u8);
-    let h_out = h512(&h_input);
+    let mut h_input = [0u8; SEED_LEN + 2];
+    h_input[..SEED_LEN].copy_from_slice(zeta);
+    h_input[SEED_LEN] = K as u8;
+    h_input[SEED_LEN + 1] = L as u8;
+    let h_out = sha3_512(&h_input);
 
-    let mut rho = [0u8; SEED_LEN];
-    let mut k_seed = [0u8; SEED_LEN];
-    let mut rho_prime = [0u8; SEED_LEN];
-    rho.copy_from_slice(&h_out[..SEED_LEN]);
-    k_seed.copy_from_slice(&h_out[SEED_LEN..2 * SEED_LEN]);
-    // Use first 64 bytes of h512, rho_prime from next hash
-    let h_out2 = h512(&h_out);
-    rho_prime.copy_from_slice(&h_out2[..SEED_LEN]);
+    let rho: [u8; SEED_LEN] = h_out[..SEED_LEN].try_into().unwrap();
+    let k_seed: [u8; SEED_LEN] = h_out[SEED_LEN..2 * SEED_LEN].try_into().unwrap();
+    let h_out2 = sha3_512(&h_out);
+    let rho_prime: [u8; SEED_LEN] = h_out2[..SEED_LEN].try_into().unwrap();
 
-    // Step 3: Generate matrix A from ρ
     let a = sample_matrix_a(&rho);
-
-    // Step 4: Sample s1, s2 from CBD_η(ρ')
     let mut s1 = PolyVec::new(L);
     let mut s2 = PolyVec::new(K);
     for i in 0..L {
@@ -657,15 +642,9 @@ pub fn keygen_internal(zeta: &[u8; SEED_LEN]) -> (MlDsaPublicKey, MlDsaSecretKey
         s2.polys[i] = sample_eta(&rho_prime, (L + i) as u16);
     }
 
-    // Step 5: t = A * s1 + s2
     let t = a.mul_vec(&s1).add(&s2);
-
-    // Step 6: Power2Round t to get t0, t1
     let (t0, t1) = power2round_vec(&t, 13);
-
-    // Step 7: pk = (ρ, t1), sk = (ρ, K, tr, s1, s2, t0)
-    let pk_bytes = encode_pk_bytes(&rho, &t1);
-    let tr = h256(&pk_bytes);
+    let tr = sha3_256(&encode_pk_bytes(&rho, &t1));
 
     let pk = MlDsaPublicKey { rho, t1 };
     let sk = MlDsaSecretKey {
@@ -695,11 +674,10 @@ fn power2round_vec(t: &PolyVec, d: u32) -> (PolyVec, PolyVec) {
     (t0, t1)
 }
 
-/// Encode public key to bytes (for hashing).
-fn encode_pk_bytes(rho: &[u8; SEED_LEN], t1: &PolyVec) -> Vec<u8> {
+/// Encode public key to bytes (for hashing and serialization).
+pub(crate) fn encode_pk_bytes(rho: &[u8; SEED_LEN], t1: &PolyVec) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend_from_slice(rho);
-    // Encode t1 polynomials (10 bits per coefficient)
     for poly in &t1.polys {
         let mut acc: u32 = 0;
         let mut bits: u32 = 0;
@@ -727,146 +705,91 @@ fn encode_pk_bytes(rho: &[u8; SEED_LEN], t1: &PolyVec) -> Vec<u8> {
 pub fn sign(sk: &MlDsaSecretKey, message: &[u8]) -> Result<MlDsaSignature, SignError> {
     use rand::RngCore;
 
-    let mut rng = rand::thread_rng();
-
-    // Step 1: Generate random nonce
     let mut rnd = [0u8; SEED_LEN];
-    rng.fill_bytes(&mut rnd);
+    rand::rng().fill_bytes(&mut rnd);
 
     sign_internal(sk, message, &rnd)
 }
 
 /// Internal signing with explicit randomness.
 pub fn sign_internal(sk: &MlDsaSecretKey, message: &[u8], rnd: &[u8; SEED_LEN]) -> Result<MlDsaSignature, SignError> {
-    // Step 2: μ = H(tr || M)
-    let mut mu_input = Vec::with_capacity(SEED_LEN + message.len());
-    mu_input.extend_from_slice(&sk.tr);
-    mu_input.extend_from_slice(message);
-    let mu = h256(&mu_input);
+    let mu = compute_mu(&sk.tr, message);
 
-    // Step 3: ρ' = H(K || rnd || μ)
-    let mut rho_prime_input = Vec::with_capacity(SEED_LEN * 2 + 32);
-    rho_prime_input.extend_from_slice(&sk.k);
-    rho_prime_input.extend_from_slice(rnd);
-    rho_prime_input.extend_from_slice(&mu);
-    let rho_prime = h256(&rho_prime_input);
+    let mut rho_prime_input = [0u8; SEED_LEN * 3];
+    rho_prime_input[..SEED_LEN].copy_from_slice(&sk.k);
+    rho_prime_input[SEED_LEN..2 * SEED_LEN].copy_from_slice(rnd);
+    rho_prime_input[2 * SEED_LEN..].copy_from_slice(&mu);
+    let rho_prime = sha3_256(&rho_prime_input);
 
-    // Step 4: Generate matrix A from sk.rho
     let a = sample_matrix_a(&sk.rho);
 
-    // Step 5-11: Rejection sampling loop
     let mut kappa = 0u16;
-    let max_iterations = 256; // Prevent infinite loops
+    let max_iterations = 256;
     for _iter in 0..max_iterations {
-        // Step 6: Sample y from [-γ₁, γ₁]
         let mut y = PolyVec::new(L);
         for i in 0..L {
             y.polys[i] = sample_gamma1(&rho_prime, kappa * L as u16 + i as u16);
         }
 
-        // Step 7: w = A * y
         let w = a.mul_vec(&y);
-
-        // Step 8: w1 = high bits of w
-        let w1 = high_bits_vec(&w, GAMMA2 as i32);
-
-        // Step 9: c~ = H(μ || w1)
-        let mut c_input = Vec::with_capacity(32 + K * 32);
-        c_input.extend_from_slice(&mu);
-        for poly in &w1.polys {
-            for &c in &poly.coeffs {
-                c_input.extend_from_slice(&(c as u16).to_le_bytes());
-            }
-        }
-        let c_tilde = h384(&c_input);
+        let w1 = w.map(|p| high_bits(p, GAMMA2 as i32));
+        let c_tilde = hash_challenge(&mu, &w1);
 
         // Step 10: c = SampleInBall(c~)
         let c = sample_in_ball(&c_tilde);
 
-        // Step 11: z = y + c * s1
-        let cs1 = scalar_mul_vec(&c, &sk.s1);
+        let cs1 = sk.s1.map(|p| poly_mul(&c, p));
         let z = y.add(&cs1);
 
-        // Check norm bound: ||z||∞ < γ₁ - β
-        let bound = (GAMMA1 as i32 - BETA as i32) as i32;
+        let bound = (GAMMA1 - BETA) as i32;
         if !z.check_norm_bound(bound) {
             kappa += 1;
             continue;
         }
 
-        // Step 12: r0 = low bits of (w - c * s2)
-        let cs2 = scalar_mul_vec(&c, &sk.s2);
+        let cs2 = sk.s2.map(|p| poly_mul(&c, p));
         let w_minus_cs2 = w.sub(&cs2);
-        let r0 = low_bits_vec(&w_minus_cs2, GAMMA2 as i32);
+        let r0 = w_minus_cs2.map(|p| low_bits(p, GAMMA2 as i32));
 
-        // Check: ||r0||∞ < γ₂ - β
-        let bound2 = (GAMMA2 as i32 - BETA as i32) as i32;
+        let bound2 = (GAMMA2 - BETA) as i32;
         if !r0.check_norm_bound(bound2) {
             kappa += 1;
             continue;
         }
 
-        // Step 13: Compute hint h
-        // h[i] = 1 iff HighBits(w[i]) ≠ HighBits(w - cs₂ + ct₀)[i]
-        let ct0 = scalar_mul_vec(&c, &sk.t0);
+        let ct0 = sk.t0.map(|p| poly_mul(&c, p));
         let w_minus_cs2_plus_ct0 = w_minus_cs2.add(&ct0);
         let neg_ct0 = ct0.scale(-1);
         let (h, hint_count) = compute_hint_vec(&neg_ct0, &w_minus_cs2_plus_ct0, GAMMA2 as i32);
 
-        // Check: number of non-zero hints ≤ ω (ω = 60 for ML-DSA-65)
         if hint_count > 60 {
             kappa += 1;
             continue;
         }
 
-        // Success! Return signature
         return Ok(MlDsaSignature { c_tilde, z, h });
     }
 
-    // If we reach here, signing failed after max iterations
     Err(SignError::RejectionSamplingExhausted)
 }
 
-/// Scalar multiplication: multiply polynomial by vector element-wise.
-fn scalar_mul_vec(c: &MlDsaPoly, v: &PolyVec) -> PolyVec {
-    PolyVec {
-        polys: v.polys.iter().map(|p| poly_mul(c, p)).collect(),
-    }
-}
-
-/// High bits decomposition.
-/// FIPS 204 Algorithm 31 (HighBits)
+/// High bits decomposition (FIPS 204 Algorithm 31).
 fn high_bits(r: &MlDsaPoly, gamma2: i32) -> MlDsaPoly {
     let mut result = MlDsaPoly::zero();
     for i in 0..N {
-        result.coeffs[i] = MlDsaPoly::decompose_single(r.coeffs[i], gamma2);
+        result.coeffs[i] = MlDsaPoly::decompose_coeff(r.coeffs[i], gamma2).0;
     }
     result
 }
 
-fn high_bits_vec(v: &PolyVec, gamma2: i32) -> PolyVec {
-    PolyVec {
-        polys: v.polys.iter().map(|p| high_bits(p, gamma2)).collect(),
-    }
-}
-
-/// Low bits decomposition.
-///
-/// Returns r0 = r mod^{±} 2γ₂, centered in (-γ₂, γ₂]
+/// Low bits decomposition: r0 = r mod^{±} 2γ₂, centered in (-γ₂, γ₂].
 fn low_bits(r: &MlDsaPoly, gamma2: i32) -> MlDsaPoly {
     let mut result = MlDsaPoly::zero();
     for i in 0..N {
         let r0 = MlDsaPoly::decompose_coeff(r.coeffs[i], gamma2).1;
-        // Center: map [0, 2γ₂) to (-γ₂, γ₂]
         result.coeffs[i] = if r0 > gamma2 { r0 - 2 * gamma2 } else { r0 };
     }
     result
-}
-
-fn low_bits_vec(v: &PolyVec, gamma2: i32) -> PolyVec {
-    PolyVec {
-        polys: v.polys.iter().map(|p| low_bits(p, gamma2)).collect(),
-    }
 }
 
 /// Compute hint vector for signing.
@@ -882,7 +805,6 @@ fn compute_hint_vec(z: &PolyVec, r: &PolyVec, gamma2: i32) -> (PolyVec, usize) {
     (h, total_count)
 }
 
-/// Count the total number of 1s in a hint vector.
 fn count_ones(h: &PolyVec) -> usize {
     h.polys
         .iter()
@@ -902,74 +824,41 @@ fn hint_is_valid(h: &PolyVec) -> bool {
 
 /// Verify a signature.
 pub fn verify(pk: &MlDsaPublicKey, message: &[u8], sig: &MlDsaSignature) -> bool {
-    // Step 1: Parse signature
     let c = sample_in_ball(&sig.c_tilde);
     let z = &sig.z;
     let h = &sig.h;
 
-    // Step 2: Check norm bound
-    if !z.check_norm_bound((GAMMA1 - BETA) as i32) {
-        return false;
-    }
-    if !hint_is_valid(h) || count_ones(h) > 60 {
+    if !z.check_norm_bound((GAMMA1 - BETA) as i32)
+        || !hint_is_valid(h)
+        || count_ones(h) > 60
+    {
         return false;
     }
 
-    // Step 3: Recompute μ = H(tr || M)
-    let pk_bytes = encode_pk_bytes(&pk.rho, &pk.t1);
-    let tr = h256(&pk_bytes);
-    let mut mu_input = Vec::with_capacity(SEED_LEN + message.len());
-    mu_input.extend_from_slice(&tr);
-    mu_input.extend_from_slice(message);
-    let mu = h256(&mu_input);
+    let tr = sha3_256(&encode_pk_bytes(&pk.rho, &pk.t1));
+    let mu = compute_mu(&tr, message);
 
-    // Step 4: Compute w1' = UseHint(h, A*z - c*t1*2^d)
     let a = sample_matrix_a(&pk.rho);
     let az = a.mul_vec(z);
-
-    // c * t1
-    let mut ct1 = PolyVec::new(K);
-    for i in 0..K {
-        ct1.polys[i] = poly_mul(&c, &pk.t1.polys[i]);
-    }
-
-    // A*z - c*t1*2^d
-    let pow2d = 1i32 << 13;
-    let ct1_scaled = ct1.scale(pow2d);
+    let ct1_scaled = pk.t1.map(|p| poly_mul(&c, p)).scale(1i32 << 13);
     let az_minus_ct1 = az.sub(&ct1_scaled);
 
-    let w1_prime = use_hint_vec(h, &az_minus_ct1, GAMMA2 as i32);
-
-    // Step 5: Check c~ == H(μ || w1')
-    let mut c_input = Vec::with_capacity(32 + K * 32);
-    c_input.extend_from_slice(&mu);
-    for poly in &w1_prime.polys {
-        for &coeff in &poly.coeffs {
-            c_input.extend_from_slice(&(coeff as u16).to_le_bytes());
-        }
-    }
-    let c_prime = h384(&c_input);
-    c_prime == sig.c_tilde
-}
-
-fn use_hint_vec(h: &PolyVec, r: &PolyVec, gamma2: i32) -> PolyVec {
-    assert_eq!(h.len(), r.len());
-    PolyVec {
+    let w1_prime = PolyVec {
         polys: h
             .polys
             .iter()
-            .zip(r.polys.iter())
-            .map(|(hi, ri)| MlDsaPoly::use_hint(hi, ri, gamma2))
+            .zip(az_minus_ct1.polys.iter())
+            .map(|(hi, ri)| MlDsaPoly::use_hint(hi, ri, GAMMA2 as i32))
             .collect(),
-    }
+    };
+
+    hash_challenge(&mu, &w1_prime) == sig.c_tilde
 }
 
 impl PolyVec {
     /// Scale all polynomials by a scalar.
     pub fn scale(&self, scalar: i32) -> Self {
-        Self {
-            polys: self.polys.iter().map(|p| p.scalar_mul(scalar)).collect(),
-        }
+        self.map(|p| p.scalar_mul(scalar))
     }
 }
 
@@ -1131,7 +1020,7 @@ mod tests {
     #[test]
     fn test_poly_mul_commutative() {
         use rand::RngCore;
-        let mut rng = rand::thread_rng();
+        let mut rng = rand::rng();
         let mut a = MlDsaPoly::zero();
         let mut b = MlDsaPoly::zero();
         for i in 0..16 {
